@@ -51,6 +51,9 @@ pub struct LayerPlan {
     /// The framing members within the layer (studs, joists), each a closed
     /// polygon drawn over the layer.
     pub members: Vec<Vec<Point>>,
+    /// Where another wall passes through the layer: that wall and the piece
+    /// of the layer it takes out, which comes back above and under it.
+    pub passes: Vec<(Id, Vec<Point>)>,
 }
 
 /// The plan shapes of every wall layer of a story, with junctions resolved.
@@ -97,7 +100,7 @@ pub fn plan_layers(
                 across(opening.position + opening.wall_opening_width()),
             );
             for band in &mut state.bands {
-                band.gaps.push(gap);
+                band.gaps.push((gap.0, gap.1, None));
             }
         }
     }
@@ -112,6 +115,7 @@ pub fn plan_layers(
                     layer,
                     polygons: band.pieces(&s.frame),
                     members: band.members(&s.frame),
+                    passes: band.passes(),
                 })
         })
         .collect();
@@ -164,6 +168,7 @@ fn curved_layers(wall: &Wall, phase: Phase) -> Vec<LayerPlan> {
                 layer: index,
                 polygons: vec![polygon],
                 members: Vec::new(),
+                passes: Vec::new(),
             });
         }
         r = next;
@@ -242,7 +247,8 @@ pub struct Prism {
 }
 
 /// The volumes of every element of every story: each wall layer from the
-/// bottom to the top of its wall, with the wall kept under the sill and over
+/// bottom to the top of its wall, closed again under and above a lower wall
+/// passing through it, with the wall kept under the sill and over
 /// the head of its openings; each slab layer under the slab's top level;
 /// columns from foot to head; beams under their top level.
 // ponytail: openings cut straight through, no reveal returns, no frame or
@@ -267,6 +273,18 @@ pub fn model_prisms(project: &Project, phase: Phase) -> Result<Vec<Prism>, Model
             let role = wall.layers.get(layer.layer).map(|l| l.role);
             for outline in layer.polygons {
                 push(wall.id, role, outline, bottom, top);
+            }
+            // Where a lower wall passes through, the layer closes again
+            // under and above it.
+            // ponytail: above the other wall's set top, not where a roof or
+            // slab cuts it lower, and not clipped to this wall's ends; a
+            // wall rising above the one it ends against keeps its cut end.
+            // All three come with junctions by height.
+            for (by, outline) in layer.passes {
+                let other = project.wall(by)?;
+                let (foot, head) = (project.level(&other.bottom)?, project.level(&other.top)?);
+                push(wall.id, role, outline.clone(), bottom, foot.min(top));
+                push(wall.id, role, outline, head.max(bottom), top);
             }
         }
     }
@@ -625,7 +643,7 @@ impl Frame {
 }
 
 /// One layer as a band between two lines, cut at both ends and interrupted
-/// by gaps where other walls pass through.
+/// by gaps where openings and other walls pass through, with the wall.
 #[derive(Clone)]
 struct Band {
     lo: Line,
@@ -633,7 +651,7 @@ struct Band {
     mid: Line,
     start: Line,
     end: Line,
-    gaps: Vec<(Line, Line)>,
+    gaps: Vec<(Line, Line, Option<Id>)>,
     framing: Option<Framing>,
 }
 
@@ -645,7 +663,7 @@ impl Band {
         let mut gaps: Vec<(f64, Line, Line)> = self
             .gaps
             .iter()
-            .filter_map(|&(a, b)| {
+            .filter_map(|&(a, b, _)| {
                 let (ta, tb) = (at(a)?, at(b)?);
                 Some(if ta <= tb { (ta, a, b) } else { (tb, b, a) })
             })
@@ -667,6 +685,14 @@ impl Band {
             intersect(self.hi, a)?,
         ];
         (polygon_area(&quad) > TOL).then_some(quad)
+    }
+
+    /// The pieces taken out by other walls, with the wall.
+    fn passes(&self) -> Vec<(Id, Vec<Point>)> {
+        self.gaps
+            .iter()
+            .filter_map(|&(a, b, by)| Some((by?, self.quad(a, b)?)))
+            .collect()
     }
 
     fn pieces(&self, frame: &Frame) -> Vec<Vec<Point>> {
@@ -922,12 +948,13 @@ fn corner(
 /// Wall `j` ends against the side of wall `i`.
 fn tee(states: &mut [WallState], i: usize, (j, ej): (usize, End)) {
     let body = states[j].body(ej);
+    let by = Some(states[j].id);
     for layer in 0..states[j].bands.len() {
         let (line, passed) = states[i].stop(body, states[j].priorities[layer]);
         let band = states[j].bands[layer].clone();
         states[j].cut(ej, Some(layer), line);
         for k in passed {
-            states[i].bands[k].gaps.push((band.lo, band.hi));
+            states[i].bands[k].gaps.push((band.lo, band.hi, by));
         }
     }
 }
@@ -945,9 +972,10 @@ fn crossing(states: &mut [WallState], i: usize, j: usize) {
         let (before, passed_before) = states[c].stop(mul(dir, -1.0), priority);
         let (after, passed_after) = states[c].stop(dir, priority);
         let band = states[d].bands[layer].clone();
-        states[d].bands[layer].gaps.push((before, after));
+        let (by_c, by_d) = (Some(states[c].id), Some(states[d].id));
+        states[d].bands[layer].gaps.push((before, after, by_c));
         for k in passed_before.into_iter().chain(passed_after) {
-            states[c].bands[k].gaps.push((band.lo, band.hi));
+            states[c].bands[k].gaps.push((band.lo, band.hi, by_d));
         }
     }
 }

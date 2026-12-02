@@ -1,0 +1,25 @@
+id: walls-lower-wall-junction
+title: A lower wall joining a taller one interrupts its layers over its own height only
+status: proposed
+given: |
+  An external wall (render 20, insulation 140, concrete 200, plaster 15)
+  runs straight, a storey high. An internal wall (plaster 15, brick 100,
+  plaster 15) ends against its inside face, at a right angle, starting
+  500 above the foot of the external wall and stopping 1000 under its top.
+  In the same way, a lower annex wall ends against the outside face of a
+  gable that rises past it.
+expect:
+  - In plan, the junction is as for walls of the same height - the
+    plaster of the external wall is interrupted where the brick passes
+    through it.
+  - In 3D, the interrupted layers of the external wall close again above
+    the top and under the foot of the internal wall, so that its plaster
+    runs whole there. Example - the render of the gable runs whole above
+    the annex; the insulation behind it is not seen.
+  - Walls crossing each other follow the same rule, each over the height
+    of the other.
+  - Not yet - a wall rising above the one it ends against, or above the
+    other wall of a corner, keeps its cut end up to its top; continuing it
+    there to the far face comes with junctions by height. A lower wall cut
+    under its own roof leaves the layers it passes open up to its set top,
+    not down to the roof.

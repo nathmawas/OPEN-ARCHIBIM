@@ -6,9 +6,9 @@
 
 use archibim_commands::{Command, History};
 use archibim_geometry::{
-    LayerPlan, Phase, beam_outline, column_outline, contour_at, cuts_through, floor_contour_at,
-    mesh_blocks, mesh_contours, mesh_triangles, model_blocks, model_prisms, plan_layers,
-    polygon_area, roof_blocks, roof_faces, roof_overhang, stair_steps,
+    LayerPlan, Phase, beam_outline, column_outline, contains, contour_at, cuts_through,
+    floor_contour_at, mesh_blocks, mesh_contours, mesh_triangles, model_blocks, model_prisms,
+    plan_layers, polygon_area, roof_blocks, roof_faces, roof_overhang, stair_steps,
 };
 use archibim_model::{
     Align, Anchor, Beam, Column, Framing, Guide, GuideShape, Hand, Id, JunctionMode, Layer,
@@ -261,6 +261,59 @@ fn walls_priority_change() -> Result {
     assert!(
         ys(&layer(&plan, b, 1)).1 > -360.0,
         "the brick now cuts into the concrete"
+    );
+    Ok(())
+}
+
+/// The heights a wall's volumes cover at `p` in plan, sorted.
+fn heights_at(
+    project: &Project,
+    wall: Id,
+    p: Point,
+) -> std::result::Result<Vec<(f64, f64)>, Box<dyn std::error::Error>> {
+    let mut spans: Vec<(f64, f64)> = model_prisms(project, Phase::Proposed)?
+        .into_iter()
+        .filter(|q| q.element == wall && contains(&q.outline, p))
+        .map(|q| (q.bottom, q.top))
+        .collect();
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    Ok(spans)
+}
+
+#[test]
+fn walls_lower_wall_junction() -> Result {
+    let mut f = Fixture::new()?;
+    let (a, b, [.., brick]) = external_wall(&mut f, 5)?;
+    let mut lower = f.h.project().wall(b)?.clone();
+    lower.bottom.offset = 500.0;
+    lower.top.offset = -1000.0;
+    f.h.run(Command::ReplaceWall(lower.clone()))?;
+    let p = f.h.project();
+    let (foot, top) = (p.level(&lower.bottom)?, p.level(&lower.top)?);
+    let full = (p.level(&p.wall(a)?.bottom)?, p.level(&p.wall(a)?.top)?);
+    assert_eq!(
+        layer(&f.plan()?, a, 3).len(),
+        2,
+        "in plan, the brick interrupts the plaster"
+    );
+    // In the plaster of the external wall, where the brick passes.
+    let gap = Point::new(3065.0, -367.5);
+    assert_eq!(
+        heights_at(p, a, gap)?,
+        vec![(full.0, foot), (top, full.1)],
+        "the plaster closes again under and above the lower wall"
+    );
+    // A lower wall crossing the external one: each closes over the other.
+    let cross = f.wall((1000.0, 1000.0), (1000.0, -1000.0), &[(brick, 100.0)])?;
+    let mut low = f.h.project().wall(cross)?.clone();
+    low.top.offset = -1000.0;
+    f.h.run(Command::ReplaceWall(low.clone()))?;
+    let p = f.h.project();
+    let low_top = p.level(&low.top)?;
+    assert_eq!(
+        heights_at(p, a, Point::new(950.0, -367.5))?,
+        vec![(low_top, full.1)],
+        "the plaster closes above the crossing wall"
     );
     Ok(())
 }
