@@ -31,10 +31,16 @@ expect:
     Ctrl and Shift together also invert, where the system keeps Alt.
     Example - one wall selected, Alt and a rectangle across it and its
     neighbours selects the neighbours without it.
+  - In the 3D view, with any tool, a click without dragging selects the
+    nearest element under the pointer, the one seen in front; Shift, Ctrl
+    and Alt work as in plan; a click on the empty background empties the
+    selection. Dragging still turns or pans the view and selects nothing.
+    What is selected shows in both views.
   - With several elements selected, the properties show how many, and
     Delete removes them all in one undo step, the windows and doors of a
     deleted wall with it.
   - The model does not change; selecting is not undone.
-  - Not yet - selecting in 3D; moving what is selected by dragging it;
+  - Not yet - areas, polygons and lassos in 3D; the element under the
+    pointer lit before the click; moving what is selected by dragging it;
     keeping the selection across views; editing a shared parameter on all
     the selected elements.

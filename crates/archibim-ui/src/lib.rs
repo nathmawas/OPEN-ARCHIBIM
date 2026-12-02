@@ -407,19 +407,29 @@ impl Workspace {
             self.model.rebuild(history.project(), &self.selection);
             self.dirty = false;
         }
-        egui::CentralPanel::default().show(ui, |ui| match self.layout {
-            Layout::Plan => changed |= self.plan(ui, history, plan),
-            Layout::Model => {
-                self.pointer = None;
-                let typing = ui.ctx().memory(|m| m.focused().is_some());
-                changed |= !typing && self.keys(ui, history, plan, None, None, 0.0);
-                self.model.show(ui);
-            }
-            Layout::Both => ui.columns(2, |columns| {
-                changed |= self.plan(&mut columns[0], history, plan);
-                self.model.show(&mut columns[1]);
-            }),
-        });
+        let picked = egui::CentralPanel::default()
+            .show(ui, |ui| match self.layout {
+                Layout::Plan => {
+                    changed |= self.plan(ui, history, plan);
+                    None
+                }
+                Layout::Model => {
+                    self.pointer = None;
+                    let typing = ui.ctx().memory(|m| m.focused().is_some());
+                    changed |= !typing && self.keys(ui, history, plan, None, None, 0.0);
+                    self.model.show(ui)
+                }
+                Layout::Both => ui.columns(2, |columns| {
+                    changed |= self.plan(&mut columns[0], history, plan);
+                    self.model.show(&mut columns[1])
+                }),
+            })
+            .inner;
+        // A click in 3D selects, with any tool: nothing is drawn there.
+        if let Some(hit) = picked {
+            let caught: Vec<Id> = hit.into_iter().collect();
+            Combine::from(ui.input(|i| i.modifiers)).apply(&mut self.selection, &caught);
+        }
         if changed {
             self.dirty = true;
             ui.ctx().request_repaint();

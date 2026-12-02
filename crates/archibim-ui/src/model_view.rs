@@ -68,10 +68,12 @@ impl ModelView {
     }
 
     /// Left drag turns around the model, middle or right drag pans, the
-    /// wheel zooms, Home shows everything.
-    // ponytail: no picking in 3D yet, no edges, no section box.
-    pub fn show(&mut self, ui: &mut Ui) {
-        let (response, painter) = ui.allocate_painter(ui.available_size(), Sense::drag());
+    /// wheel zooms, Home shows everything. A click without dragging
+    /// returns what was clicked: the element seen under the pointer, or
+    /// none on the background.
+    // ponytail: no edges, no section box.
+    pub fn show(&mut self, ui: &mut Ui) -> Option<Option<Id>> {
+        let (response, painter) = ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
         let rect = response.rect;
         let c = &mut self.camera;
         let delta = response.drag_delta();
@@ -95,14 +97,23 @@ impl ModelView {
         if ui.input(|i| i.key_pressed(Key::Home)) {
             c.fit(&self.scene);
         }
+        let aspect = rect.width() / rect.height().max(1.0);
         painter.rect_filled(rect, 0.0, BACKGROUND);
         painter.add(
             Frame {
                 scene: self.scene.clone(),
                 camera: self.camera,
-                aspect: rect.width() / rect.height().max(1.0),
+                aspect,
             }
             .shape(rect),
         );
+        let p = response
+            .clicked()
+            .then(|| response.interact_pointer_pos())
+            .flatten()?;
+        let across = (p.x - rect.center().x) / (rect.width() / 2.0).max(1.0);
+        let up = (rect.center().y - p.y) / (rect.height() / 2.0).max(1.0);
+        let (eye, dir) = self.camera.ray(across, up, aspect);
+        Some(self.scene.pick(eye, dir))
     }
 }

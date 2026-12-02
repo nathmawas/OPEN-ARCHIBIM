@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use archibim_geometry::{Block, triangulate};
-use archibim_model::Point;
+use archibim_model::{Id, Point};
 use egui_wgpu::{CallbackResources, CallbackTrait, ScreenDescriptor, wgpu};
 
 /// Bits of the depth buffer the window must be opened with
@@ -28,19 +28,45 @@ pub struct Scene {
     pub generation: u64,
     /// Three vertices per triangle.
     pub vertices: Vec<Vertex>,
+    /// The element each triangle belongs to, one per triangle.
+    pub owners: Vec<Id>,
 }
 
 impl Scene {
     /// The triangles of `blocks`, each block in its colour.
     pub fn new(generation: u64, blocks: &[(&Block, [f32; 3])]) -> Self {
         let mut vertices = Vec::new();
+        let mut owners = Vec::new();
         for (block, color) in blocks {
+            let before = vertices.len();
             add_block(&mut vertices, block, *color);
+            owners.extend(std::iter::repeat_n(
+                block.element,
+                (vertices.len() - before) / 3,
+            ));
         }
         Self {
             generation,
             vertices,
+            owners,
         }
+    }
+
+    /// The element of the nearest triangle a ray meets, from `origin`
+    /// along `dir`.
+    // ponytail: every triangle tried, on a click only; a box tree if
+    // models grow to millions of triangles.
+    pub fn pick(&self, origin: [f32; 3], dir: [f32; 3]) -> Option<Id> {
+        let mut best: Option<(f32, Id)> = None;
+        for (tri, owner) in self.vertices.as_chunks::<3>().0.iter().zip(&self.owners) {
+            let p = |v: &Vertex| [v[0], v[1], v[2]];
+            if let Some(t) = hit_triangle(origin, dir, p(&tri[0]), p(&tri[1]), p(&tri[2]))
+                && best.is_none_or(|(b, _)| t < b)
+            {
+                best = Some((t, *owner));
+            }
+        }
+        best.map(|(_, id)| id)
     }
 
     /// The centre and the radius of a sphere around the model.
@@ -120,6 +146,29 @@ fn add_block(out: &mut Vec<Vertex>, block: &Block, color: [f32; 3]) {
     }
 }
 
+/// How far along a ray it meets a triangle, seen from either side
+/// (Möller and Trumbore).
+fn hit_triangle(
+    origin: [f32; 3],
+    dir: [f32; 3],
+    a: [f32; 3],
+    b: [f32; 3],
+    c: [f32; 3],
+) -> Option<f32> {
+    let (e1, e2) = (sub(b, a), sub(c, a));
+    let p = cross(dir, e2);
+    let det = dot(e1, p);
+    if det.abs() < f32::EPSILON {
+        return None;
+    }
+    let s = sub(origin, a);
+    let u = dot(s, p) / det;
+    let q = cross(s, e1);
+    let v = dot(dir, q) / det;
+    let t = dot(e2, q) / det;
+    ((0.0..=1.0).contains(&u) && v >= 0.0 && u + v <= 1.0 && t > 0.0).then_some(t)
+}
+
 fn signed_area(outline: &[Point]) -> f64 {
     let n = outline.len();
     (0..n)
@@ -173,6 +222,21 @@ impl Camera {
     /// `height` points high.
     pub fn mm_per_point(&self, height: f32) -> f32 {
         2.0 * self.distance * (FOV / 2.0).tan() / height.max(1.0)
+    }
+
+    /// The ray from the eye through a point of the view, given from -1 to
+    /// 1 across (left to right) and up (bottom to top), for a view
+    /// `aspect` times wider than high: its origin and its direction.
+    pub fn ray(&self, across: f32, up: f32, aspect: f32) -> ([f32; 3], [f32; 3]) {
+        let eye = self.eye();
+        let forward = normalize(sub(self.target, eye));
+        let (right, top) = self.right_up();
+        let h = (FOV / 2.0).tan();
+        let dir = add(
+            forward,
+            add(scale(right, across * h * aspect), scale(top, up * h)),
+        );
+        (eye, normalize(dir))
     }
 
     /// Looks at the whole scene.
@@ -424,7 +488,78 @@ fn normalize(a: [f32; 3]) -> [f32; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use archibim_model::Id;
+
+    fn cube(element: u64, x: f64, y: f64) -> Block {
+        Block::from(&archibim_geometry::Prism {
+            element: Id(element),
+            role: None,
+            outline: vec![
+                Point::new(x, y),
+                Point::new(x + 1000.0, y),
+                Point::new(x + 1000.0, y + 1000.0),
+                Point::new(x, y + 1000.0),
+            ],
+            bottom: 0.0,
+            top: 1000.0,
+        })
+    }
+
+    /// Where a model point falls on the view, from -1 to 1 across and up.
+    fn on_screen(camera: &Camera, aspect: f32, p: [f32; 3]) -> (f32, f32) {
+        let m = camera.view_proj(aspect);
+        let clip: [f32; 4] =
+            std::array::from_fn(|r| (0..4).map(|c| m[c][r] * [p[0], p[1], p[2], 1.0][c]).sum());
+        (clip[0] / clip[3], clip[1] / clip[3])
+    }
+
+    #[test]
+    fn a_click_picks_the_nearest_box_under_the_pointer() {
+        // Two boxes in a row along x; the camera looks from far along +x.
+        let (near, far) = (cube(1, 3000.0, 0.0), cube(2, 0.0, 0.0));
+        let white = [1.0; 3];
+        let scene = Scene::new(1, &[(&far, white), (&near, white)]);
+        assert_eq!(scene.owners.len(), scene.vertices.len() / 3);
+        let camera = Camera {
+            target: [500.0, 500.0, 500.0],
+            yaw: 0.0,
+            pitch: 0.1,
+            distance: 20000.0,
+        };
+        let aspect = 1.5;
+        let (x, y) = on_screen(&camera, aspect, [500.0, 500.0, 500.0]);
+        let (eye, dir) = camera.ray(x, y, aspect);
+        assert_eq!(
+            scene.pick(eye, dir),
+            Some(Id(1)),
+            "the near box hides the far one"
+        );
+        // Far to the side, nothing.
+        let (eye, dir) = camera.ray(0.9, 0.9, aspect);
+        assert_eq!(scene.pick(eye, dir), None);
+    }
+
+    #[test]
+    fn the_ray_goes_through_the_point_seen_there() {
+        let mut camera = Camera {
+            target: [1000.0, -2000.0, 500.0],
+            yaw: -2.2,
+            pitch: 0.5,
+            distance: 15000.0,
+        };
+        camera.yaw += 0.3;
+        let aspect = 1.8;
+        for p in [
+            [0.0, 0.0, 0.0],
+            [3000.0, 1000.0, 2500.0],
+            [-2000.0, -4000.0, 0.0],
+        ] {
+            let (x, y) = on_screen(&camera, aspect, p);
+            let (eye, dir) = camera.ray(x, y, aspect);
+            let to = sub(p, eye);
+            let off = length(sub(to, scale(dir, dot(to, dir))));
+            assert!(off < 1.0, "{p:?} is {off} mm off the ray");
+        }
+    }
 
     #[test]
     fn a_box_has_twelve_triangles_and_the_camera_sees_its_centre() {
